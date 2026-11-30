@@ -15,6 +15,7 @@ import {
     rememberGithubSource
 } from "./github-import.mjs";
 import { importSummary, scrapersPage, type GithubSourceRow, type ScraperRow } from "./pages/scrapers.mjs";
+import { appBundles } from "./app-bundle.mjs";
 
 const PLUGIN_ID = "web-links";
 
@@ -547,6 +548,24 @@ const createPlugin: PluginFactory = (host, configDir) => {
             async handle(ctx) {
                 forgetGithubSource(String(ctx.form.get("owner") || ""), String(ctx.form.get("repo") || ""));
                 return redirect(ctx.client, "/plugin/web-links");
+            }
+        },
+        {
+            // What the Android app can play itself. `script` is relative to this route.
+            method: "GET",
+            path: "/plugin/web-links/app",
+            async handle() {
+                const bundles = appBundles(configDir).map(({ script: _script, ...rest }) => ({ ...rest, script: `app.js?package=${rest.package}` }));
+                return { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ bundles }) };
+            }
+        },
+        {
+            method: "GET",
+            path: "/plugin/web-links/app.js",
+            async handle(ctx) {
+                const bundle = appBundles(configDir).find((b) => b.package === String(ctx.query.get("package") || ""));
+                if (!bundle) return { status: 404, body: "no app bundle in that package" };
+                return { status: 200, headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" }, body: bundle.script };
             }
         },
         {
