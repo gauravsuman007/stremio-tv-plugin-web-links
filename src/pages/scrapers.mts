@@ -1,4 +1,5 @@
 import type { PluginHost, VpnStatus } from "../contract.mjs";
+import { changeLines, type ScraperChanges } from "../changes.mjs";
 import type { GithubSource } from "../github-import.mjs";
 
 export interface ScraperRow {
@@ -36,6 +37,17 @@ export function importSummary(result: ImportSummary): string {
     return "Nothing to import.";
 }
 
+function noteBlock(escape: (value: unknown) => string, note: { text: string; ok: boolean; changes?: ScraperChanges }): string {
+    const lines = note.changes ? changeLines(note.changes) : [];
+    // With the changes listed, a successful summary only repeats them.
+    const text = lines.length && note.ok ? "" : `<p class="hint${note.ok ? "" : " error"}">${escape(note.text)}</p>`;
+    const list = lines
+        .map((line) => `<p class="hint"><b>${escape(line.label)}</b> ${escape(line.names.join(", "))}</p>`)
+        .join("\n");
+
+    return `<div class="notice">${text}${list}</div>`;
+}
+
 /** Mirrors the Live TV plugin's own `/tv/scrapers` page -- same layout,
  *  same three ways to add a source (GitHub import, drop-in, build-in isn't
  *  offered here since this plugin ships no built-in scrapers at all). */
@@ -45,7 +57,7 @@ export function scrapersPage(
     signedIn: boolean,
     rows: ScraperRow[],
     githubSources: GithubSourceRow[] = [],
-    note: { text: string; ok: boolean } | null = null,
+    note: { text: string; ok: boolean; changes?: ScraperChanges } | null = null,
     vpn: VpnStatus | null = null,
     linkTo: (path: string) => string = (p) => p,
     searchTimeoutMs = 5_000
@@ -107,6 +119,7 @@ export function scrapersPage(
 <h1>Web Links</h1>
 <p class="bar"><a class="step" href="${escape(linkTo("/settings"))}">&lsaquo; Settings</a></p>
 </div>
+${note ? noteBlock(escape, note) : ""}
 <p class="hint">Searches HTTP-hosted web links for the title you're playing, using whatever scrapers are dropped in below. Their results show up in their own column on the &ldquo;select quality&rdquo; screen, separate from torrent sources.</p>
 ${
     vpnPanel
@@ -123,7 +136,6 @@ ${vpnPanel}`
 <button class="go" type="submit">Save</button>
 </form>
 <h3 class="lead">Loaded scrapers</h3>
-${note ? `<p class="hint${note.ok ? "" : " error"}">${escape(note.text)}</p>` : ""}
 ${list.length ? `<ul class="rails">\n${list}\n</ul>` : `<p class="empty">No scrapers are configured.</p>`}
 <p class="bar"><a class="step" href="${escape(`${linkTo("/plugin/web-links")}?reload=1`)}">Reload sources</a></p>
 <h3 class="lead">Import from GitHub</h3>

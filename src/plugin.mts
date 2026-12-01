@@ -1,5 +1,6 @@
 import type { PluginFactory, PluginHost, PluginRoute, PluginRouteContext, ExtraStream, StreamColumn, StreamColumnInput, StreamColumnRow, VpnStatus } from "./contract.mjs";
 import type { WebLink, WebLinkQuery, WebLinkScraper } from "./scraper.mjs";
+import { changesBetween, snapshotOf, type ScraperChanges, type VersionSnapshot } from "./changes.mjs";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadScrapers, packageOf, packageVersionOf } from "./registry.mjs";
@@ -397,7 +398,24 @@ const createPlugin: PluginFactory = (host, configDir) => {
 
     let scrapersPromise = loadScrapers(configDir);
 
-    async function sendScrapersPage(ctx: PluginRouteContext, note: { text: string; ok: boolean } | null) {
+    /** Every loaded scraper with the version the page shows for it. */
+    async function snapshot(): Promise<VersionSnapshot> {
+        return snapshotOf(
+            (await scrapersPromise).map((scraper) => ({
+                id: scraper.id,
+                name: scraper.name,
+                version: packageVersionOf.get(scraper) ?? scraper.version
+            }))
+        );
+    }
+
+    /** Reload after an import and say what that changed. */
+    async function reloadAndReport(before: VersionSnapshot): Promise<ScraperChanges> {
+        scrapersPromise = loadScrapers(configDir);
+        return changesBetween(before, await snapshot());
+    }
+
+    async function sendScrapersPage(ctx: PluginRouteContext, note: { text: string; ok: boolean; changes?: ScraperChanges } | null) {
         const all = await scrapersPromise;
         const rows: ScraperRow[] = all.map((scraper) => ({
             id: scraper.id,
@@ -469,11 +487,12 @@ const createPlugin: PluginFactory = (host, configDir) => {
                 const source = rememberGithubSource(owner, repo, token);
 
                 try {
+                    const before = await snapshot();
                     const result = await importScraperFromGithub(configDir, owner, repo, source.token);
 
-                    if (result.updated) scrapersPromise = loadScrapers(configDir);
+                    const changes = await reloadAndReport(before);
 
-                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate) });
+                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate), changes });
                 } catch (cause) {
                     return sendScrapersPage(ctx, {
                         text: `Import from ${owner}/${repo} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -490,11 +509,12 @@ const createPlugin: PluginFactory = (host, configDir) => {
                 const repo = String(ctx.form.get("repo") || "");
 
                 try {
+                    const before = await snapshot();
                     const result = await importScraperFromStoredSource(configDir, owner, repo);
 
-                    if (result.updated) scrapersPromise = loadScrapers(configDir);
+                    const changes = await reloadAndReport(before);
 
-                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate) });
+                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate), changes });
                 } catch (cause) {
                     return sendScrapersPage(ctx, {
                         text: `Check for updates on ${owner}/${repo} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -510,13 +530,15 @@ const createPlugin: PluginFactory = (host, configDir) => {
                 const id = String(ctx.form.get("id") || "");
 
                 try {
+                    const before = await snapshot();
                     const result = await updateScraperById(configDir, id);
 
-                    if (result.updated) scrapersPromise = loadScrapers(configDir);
+                    const changes = await reloadAndReport(before);
 
                     return sendScrapersPage(ctx, {
                         text: result.updated || result.upToDate ? importSummary({ ...result, id }) : `${id}: ${result.error || "update failed"}`,
-                        ok: result.updated || Boolean(result.upToDate)
+                        ok: result.updated || Boolean(result.upToDate),
+                        changes
                     });
                 } catch (cause) {
                     return sendScrapersPage(ctx, { text: `${id}: ${cause instanceof Error ? cause.message : String(cause)}`, ok: false });
