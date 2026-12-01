@@ -1,3 +1,4 @@
+import { changesBetween, snapshotOf } from "./changes.mjs";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadScrapers, packageOf, packageVersionOf } from "./registry.mjs";
@@ -357,6 +358,19 @@ const createPlugin = (host, configDir) => {
     initScraperConfig(configDir);
     initGithubImport(configDir);
     let scrapersPromise = loadScrapers(configDir);
+    /** Every loaded scraper with the version the page shows for it. */
+    async function snapshot() {
+        return snapshotOf((await scrapersPromise).map((scraper) => ({
+            id: scraper.id,
+            name: scraper.name,
+            version: packageVersionOf.get(scraper) ?? scraper.version
+        })));
+    }
+    /** Reload after an import and say what that changed. */
+    async function reloadAndReport(before) {
+        scrapersPromise = loadScrapers(configDir);
+        return changesBetween(before, await snapshot());
+    }
     async function sendScrapersPage(ctx, note) {
         const all = await scrapersPromise;
         const rows = all.map((scraper) => ({
@@ -422,10 +436,10 @@ const createPlugin = (host, configDir) => {
                 const token = String(ctx.form.get("token") || "").trim();
                 const source = rememberGithubSource(owner, repo, token);
                 try {
+                    const before = await snapshot();
                     const result = await importScraperFromGithub(configDir, owner, repo, source.token);
-                    if (result.updated)
-                        scrapersPromise = loadScrapers(configDir);
-                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate) });
+                    const changes = await reloadAndReport(before);
+                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate), changes });
                 }
                 catch (cause) {
                     return sendScrapersPage(ctx, {
@@ -442,10 +456,10 @@ const createPlugin = (host, configDir) => {
                 const owner = String(ctx.form.get("owner") || "");
                 const repo = String(ctx.form.get("repo") || "");
                 try {
+                    const before = await snapshot();
                     const result = await importScraperFromStoredSource(configDir, owner, repo);
-                    if (result.updated)
-                        scrapersPromise = loadScrapers(configDir);
-                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate) });
+                    const changes = await reloadAndReport(before);
+                    return sendScrapersPage(ctx, { text: importSummary(result), ok: !result.error || Boolean(result.upToDate), changes });
                 }
                 catch (cause) {
                     return sendScrapersPage(ctx, {
@@ -461,12 +475,13 @@ const createPlugin = (host, configDir) => {
             async handle(ctx) {
                 const id = String(ctx.form.get("id") || "");
                 try {
+                    const before = await snapshot();
                     const result = await updateScraperById(configDir, id);
-                    if (result.updated)
-                        scrapersPromise = loadScrapers(configDir);
+                    const changes = await reloadAndReport(before);
                     return sendScrapersPage(ctx, {
                         text: result.updated || result.upToDate ? importSummary({ ...result, id }) : `${id}: ${result.error || "update failed"}`,
-                        ok: result.updated || Boolean(result.upToDate)
+                        ok: result.updated || Boolean(result.upToDate),
+                        changes
                     });
                 }
                 catch (cause) {
